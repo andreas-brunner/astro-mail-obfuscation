@@ -1,21 +1,20 @@
 // @ts-check
 import { defineConfig } from "astro/config";
 
-import mailObfuscation from "astro-mail-obfuscation";
+import mailObfuscation from "../dist/index.js";
 
-// https://astro.build/config
 export default defineConfig({
-    site: "https://andreas-brunner.github.io",
-    base: "/astro-mail-obfuscation",
+  site: "https://mail-obfuscation.com",
+  compressHTML: false,
 
-    compressHTML: false,
-    build: {
-        inlineStylesheets: "never",
-    },
+  build: {
+    inlineStylesheets: "never",
+  },
 
-    integrations: [
-        mailObfuscation({
-            trustedTypesPolicyName: "dc9r3o2",
-        }),
-    ],
+  integrations: [
+    mailObfuscation({
+      // Match the trusted-types directive in demo/src/pages/index.astro.
+      trustedTypesPolicyName: "a45mb2c",
+    }),
+  ],
 });

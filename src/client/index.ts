@@ -1,45 +1,33 @@
-/**
- * astro-mail-obfuscation - CLIENT
+/*
+ * Astro Mail Obfuscation (CLIENT)
  *
- * Copyright (c) 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
  * SPDX-License-Identifier: MIT
  *
- * Intended behavior: silent errors.
+ * Silent errors are intentional.
  */
 
-/// <reference types="astro/client" />
+declare const ASTRO_MAIL_OBFUSCATION_IS_DEV_SERVER: boolean;
 
-import type { TransitionBeforePreparationEvent } from "astro:transitions/client";
+// Manual client imports also stay inert during astro dev, without loading the runtime or requiring keys.
+// Await the runtime in production so document deobfuscation still completes before island hydration.
+// oxlint-disable-next-line unicorn/no-typeof-undefined -- The Vite definition is absent when the integration is not registered.
+const clientRuntimeModule = typeof ASTRO_MAIL_OBFUSCATION_IS_DEV_SERVER !== "undefined" && ASTRO_MAIL_OBFUSCATION_IS_DEV_SERVER ? undefined : await import("./runtime.ts");
 
-import { deobfuscateDocument } from "./deobfuscation.js";
-
-let deobfuscationQueuePromise = Promise.resolve();
-
-async function tryDeobfuscateDocument(documentRoot: Document): Promise<void> {
-    try {
-        await deobfuscateDocument(documentRoot);
-    } catch {}
-}
-
-function enqueue(operation: () => Promise<void>): Promise<void> {
-    deobfuscationQueuePromise = deobfuscationQueuePromise.then(operation, operation);
-
-    return deobfuscationQueuePromise;
-}
-
-function enqueueDocumentDeobfuscation(documentRoot: Document): Promise<void> {
-    return enqueue(() => tryDeobfuscateDocument(documentRoot));
-}
-
-function handleBeforePreparation(event: TransitionBeforePreparationEvent): void {
-    const originalLoader = event.loader;
-
-    event.loader = async () => {
-        await originalLoader();
-        await enqueueDocumentDeobfuscation(event.newDocument);
-    };
-}
-
-document.addEventListener("astro:before-preparation", handleBeforePreparation);
-
-await enqueueDocumentDeobfuscation(document);
+/**
+ * Queues a restoration pass for the current document.
+ *
+ * Once loaded, the client module handles initial page load, Astro View Transitions, and DOM mutations automatically.
+ * Call this manually to trigger or await restoration after dynamic updates.
+ * No-op during `astro dev`.
+ * Restoration failures are ignored, and the returned promise still resolves.
+ *
+ * @example
+ * ```js
+ * import { deobfuscate } from "astro-mail-obfuscation/client";
+ *
+ * await deobfuscate();
+ * ```
+ */
+// oxlint-disable-next-line typescript/promise-function-async -- Return the runtime's exact queue promise so callers can finish before subsequent passes.
+export const deobfuscate = (): Promise<void> => clientRuntimeModule?.deobfuscate() ?? Promise.resolve();

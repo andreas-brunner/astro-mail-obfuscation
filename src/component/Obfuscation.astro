@@ -1,0 +1,29 @@
+---
+/*
+ * Astro Mail Obfuscation (COMPONENT)
+ *
+ * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-License-Identifier: MIT
+ */
+
+import { obfuscateComponentHtml } from "./index.js";
+
+/**
+ * Obfuscates its rendered slot content on the server and restores it in the browser.
+ *
+ * Disabled during `astro dev`.
+ * If the slot contains an `<astro-island>` element, the component returns the original slot content unchanged.
+ */
+export interface Props {
+  /**
+   * At the top level, use only supported HTML elements, whitespace, or comments.
+   * Wrap standalone text in a supported HTML element such as `<span>`.
+   */
+  readonly children?: unknown;
+}
+
+const originalHtml = (await Astro.slots.render("default")) ?? "";
+const obfuscatedHtml = await obfuscateComponentHtml(originalHtml, Astro);
+---
+
+<Fragment set:html={obfuscatedHtml} />

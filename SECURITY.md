@@ -1,7 +1,7 @@
-# Security
+# Security Policy
 
-Only the latest version of `astro-mail-obfuscation` is supported.
+Only the latest release is supported.
 
-Please use [GitHub's private vulnerability reporting](https://github.com/andreas-brunner/astro-mail-obfuscation/security/advisories/new) to report security issues.
+Please report security vulnerabilities privately via [GitHub Security Advisories](https://github.com/andreas-brunner/astro-mail-obfuscation/security/advisories/new) rather than through GitHub Issues.
 
-For non-security issues, please use [GitHub Issues](https://github.com/andreas-brunner/astro-mail-obfuscation/issues/new).
+Reports in English or German are welcome.

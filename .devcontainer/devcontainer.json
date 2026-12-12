@@ -1,9 +1,31 @@
 {
-    "name": "astro-mail-obfuscation",
-    "image": "mcr.microsoft.com/devcontainers/typescript-node:4-24-trixie",
-    "customizations": {
-        "vscode": {
-            "extensions": ["oxc.oxc-vscode"]
+  "name": "astro-mail-obfuscation",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie",
+  "customizations": {
+    "vscode": {
+      "extensions": ["VoidZero.vite-plus-extension-pack", "astro-build.astro-vscode", "-dbaeumer.vscode-eslint"],
+      "settings": {
+        "editor.defaultFormatter": "oxc.oxc-vscode",
+        "editor.formatOnSave": true,
+        "editor.formatOnSaveMode": "file",
+        "oxc.disableNestedConfig": true,
+        "oxc.fmt.disableNestedConfig": true,
+        "[astro]": {
+          "editor.defaultFormatter": "oxc.oxc-vscode"
+        },
+        "[javascript]": {
+          "editor.defaultFormatter": "oxc.oxc-vscode"
+        },
+        "[javascriptreact]": {
+          "editor.defaultFormatter": "oxc.oxc-vscode"
+        },
+        "[typescript]": {
+          "editor.defaultFormatter": "oxc.oxc-vscode"
+        },
+        "[typescriptreact]": {
+          "editor.defaultFormatter": "oxc.oxc-vscode"
         }
+      }
     }
+  }
 }
