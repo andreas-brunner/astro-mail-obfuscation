@@ -1,6 +1,6 @@
 {
   "name": "astro-mail-obfuscation",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Obfuscate HTML with AES-GCM on Astro sites. Protect email addresses, phone numbers, and other content from scraper bots to reduce spam, unwanted calls, and abuse.",
   "keywords": [
     "anti-scraping",
@@ -59,7 +59,7 @@
     "updates": "ncu"
   },
   "dependencies": {
-    "javascript-obfuscator": "^5.12.0"
+    "javascript-obfuscator": "^5.12.1"
   },
   "devDependencies": {
     "@arethetypeswrong/core": "^0.18.5",
@@ -67,13 +67,13 @@
     "astro": "catalog:",
     "cheerio": "^1.2.0",
     "domhandler": "^5.0.3",
-    "jscpd": "^5.4.3",
-    "knip": "^6.55.0",
+    "jscpd": "^5.4.4",
+    "knip": "^6.57.0",
     "npm-check-updates": "^23.1.1",
     "publint": "^0.3.25",
     "rolldown-license-plugin": "^3.0.15",
     "typescript": "^6.0.3",
-    "ultracite": "8.3.2",
+    "ultracite": "8.4.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },
@@ -90,7 +90,7 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.1",
   "knip": {
     "workspaces": {
       ".": {

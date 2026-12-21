@@ -80,7 +80,7 @@ Obfuscated targets stay empty until the client module restores them. To display 
 
 ### Component
 
-Import `Obfuscation` and wrap the HTML you want to obfuscate.
+Import `Obfuscation` and wrap the HTML you want to obfuscate. The component processes only the HTML in its slot. If you use `<Obfuscation>` for every target, enable [`componentOnlyMode`](#componentonlymode) to preserve HTML streaming.
 
 ```astro
 ---
@@ -96,7 +96,7 @@ import Obfuscation from "astro-mail-obfuscation/component";
 
 ### Marker (Middleware)
 
-Add the `data-obfuscation` marker attribute to a supported HTML element.
+Add the `data-obfuscation` marker attribute to a supported HTML element. Unless disabled by [`componentOnlyMode`](#componentonlymode), the marker middleware buffers eligible HTML responses to check for markers. For on-demand pages, prefer `<Obfuscation>`, or use [`onDemandRoutePatterns`](#ondemandroutepatterns) to limit buffering to routes that contain markers.
 
 ```astro
 <a href="mailto:john.doe@example.com" data-obfuscation>
@@ -152,7 +152,7 @@ mailObfuscation({
 
 > Type: `string`; Default: `"data-obfuscation"`.
 
-Set a custom marker attribute name in `astro.config.mjs` and use the same attribute in your HTML.
+Set a custom marker attribute name in `astro.config.mjs` and use the same attribute in your HTML. The name must match `^data-[a-z0-9_-]+$` and must not start with `data-astro-`.
 
 ```js
 // astro.config.mjs
@@ -220,7 +220,7 @@ mailObfuscation({
 
 > Type: `string`; Default: random name.
 
-If your Content Security Policy (CSP) restricts Trusted Types policy names, set a fixed name and allow it in your [`trusted-types` directive](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/trusted-types).
+If your Content Security Policy (CSP) restricts Trusted Types policy names, set a fixed name and allow it in your [`trusted-types` directive](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/trusted-types). The name must match the CSP syntax for Trusted Types policy names and must not be `"default"`.
 
 ```js
 // astro.config.mjs
@@ -241,7 +241,7 @@ Content-Security-Policy: require-trusted-types-for 'script'; trusted-types a7f3c
 
 > Returns: `Promise<void>`.
 
-Queues a restoration pass for the current document on pages served from an Astro build. The client module runs automatically on page load, during Astro View Transitions, and when it detects inserted or updated payloads. After inserting obfuscated HTML, await `deobfuscate()` so the pass finishes before your code continues.
+Queues a restoration pass for the current document on pages served from an Astro build. The client module runs automatically on page load, during Astro View Transitions, and when it detects inserted or updated payloads. After inserting obfuscated HTML, await `deobfuscate()` so the pass finishes before your code continues. Restoration failures are ignored, and the returned promise still resolves.
 
 > During `astro dev`, the client module stays inactive and `deobfuscate()` resolves immediately.
 
@@ -255,11 +255,11 @@ await deobfuscate();
 
 ## Performance
 
-Obfuscation runs at build time for prerendered pages and at request time for on-demand pages.
+For prerendered pages, both `<Obfuscation>` and the marker middleware run at build time. For on-demand pages, obfuscation runs at request time, so prefer `<Obfuscation>` with the marker middleware disabled.
 
 ### Component
 
-The component processes its rendered slot as an HTML fragment. Use [`componentOnlyMode`](#componentonlymode) to avoid the middleware's full-response buffering when the component handles all your targets.
+The component processes its rendered slot as an HTML fragment. Use [`componentOnlyMode`](#componentonlymode) to avoid the middleware's full-response buffering and preserve HTML streaming when the component handles all your targets.
 
 ```js
 // astro.config.mjs
@@ -340,7 +340,7 @@ Keep `<script>` elements outside obfuscation targets. Scripts inside a target st
 
 For [declarative Shadow DOM](https://developer.mozilla.org/en-US/docs/Web/API/Web_components/Using_shadow_DOM#declaratively_with_html), target a supported HTML element inside an open shadow root. The integration skips a target if it is or contains a `<template>` element declaring a shadow root. Content inside a closed shadow root is inaccessible to the client module.
 
-The `parse5` HTML parser supports standard `<select>` markup but can drop parts of [customizable `<select>` markup](https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select#customizable_select_markup), such as a `<button>` with `<selectedcontent>` or elements nested inside `<option>`. Keep customizable `<select>` elements outside `<Obfuscation>` slots and either replace all markers on those pages with `<Obfuscation>` or disable the marker middleware with `componentOnlyMode: true`.
+The `parse5` HTML parser supports standard `<select>` markup but can drop parts of [customizable `<select>` markup](https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select#customizable_select_markup), such as a `<button>` with `<selectedcontent>` or elements nested inside `<option>`. Keep customizable `<select>` elements outside `<Obfuscation>` slots and replace all markers on those pages with `<Obfuscation>`.
 
 [Back to Table of Contents](#table-of-contents)
 

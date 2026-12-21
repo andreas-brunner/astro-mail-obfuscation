@@ -2,9 +2,9 @@ packages:
   - demo
 
 catalog:
-  astro: ^7.5.1
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
-  vite-plus: 1.10.0
+  astro: ^7.5.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
 
 overrides:
   vite@*: "catalog:"
@@ -19,10 +19,20 @@ overrides:
   "cheerio@1.2.0>parse5-htmlparser2-tree-adapter": 8.0.2
   "cheerio@1.2.0>parse5-parser-stream": 8.1.1
 
+  # Use a patched css-what version while cheerio-select, css-select, and svgo depend on 6.x or 7.x.
+  # css-what is bundled for server-side selector parsing and is also used by Astro through SVGO.
+  # https://github.com/advisories/GHSA-4x64-245j-54h4
+  # https://github.com/advisories/GHSA-2xp8-p559-r942
+  # https://github.com/advisories/GHSA-9j36-46c5-8qff
+  "cheerio-select@2.1.0>css-what": 8.1.0
+  "css-select@5.2.2>css-what": 8.1.0
+  "css-select@6.0.0>css-what": 8.1.0
+  "svgo@4.1.0>css-what": 8.1.0
+
   # Use a patched minimatch version while javascript-obfuscator pins 11.0.4; this override is workspace-only and does not affect consumer installs.
   # https://github.com/advisories/GHSA-cf2h-pxjq-68xw
   # https://github.com/isaacs/minimatch/security/advisories/GHSA-49wm-jrhm-7jr8
-  "javascript-obfuscator@5.12.0>minimatch": 11.0.12
+  "javascript-obfuscator@5.12.1>minimatch": 11.0.19
 
 publicHoistPattern:
   - oxlint
@@ -31,11 +41,6 @@ allowBuilds:
   fsevents: true
 
 minimumReleaseAgeExcludePrune: true
-minimumReleaseAgeExclude:
-  - "@astrojs/vite-plugin-astro@0.1.6"
-  - astro@7.5.1
-  - javascript-obfuscator@5.12.0
-  - minimatch@11.0.12
 
 patchedDependencies:
   boolbase@1.0.0: patches/boolbase@1.0.0.patch
