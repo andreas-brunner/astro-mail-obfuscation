@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -10,9 +10,11 @@ import type { AnyNode, DataNode, Element, Text } from "domhandler";
 
 import { XHTML_NAMESPACE_URI } from "../shared/payload.ts";
 
-export const serializeHtmlPreservingStructureAndLineBreaks = (cheerioApi: CheerioAPI, reparseHtml: (serializedHtml: string) => Cheerio<AnyNode>, nodeSelection?: Cheerio<AnyNode>): string => {
+type CharacterReferenceEncodingRule = (node: Text | Element, attributeName?: string) => boolean;
+
+export const serializeHtmlPreservingStructureAndLineBreaks = (cheerioApi: CheerioAPI, reparseHtml: (serializedHtml: string) => Cheerio<AnyNode>, nodeSelection?: Cheerio<AnyNode>, shouldEncodeCharacterReferences?: CharacterReferenceEncodingRule): string => {
   const expectedNodes = (nodeSelection ?? cheerioApi.root()).toArray();
-  const serializedHtml = serializeHtmlPreservingLineBreaks(cheerioApi, nodeSelection);
+  const serializedHtml = serializeHtmlPreservingLineBreaks(cheerioApi, nodeSelection, shouldEncodeCharacterReferences);
 
   // Compare after restoring temporary values; serialized strings cannot reveal namespace changes.
   if (!haveEquivalentNodes(expectedNodes, reparseHtml(serializedHtml).toArray())) {
@@ -23,21 +25,21 @@ export const serializeHtmlPreservingStructureAndLineBreaks = (cheerioApi: Cheeri
 };
 
 /*
- * LINE BREAK PRESERVATION
+ * LINE BREAKS AND CHARACTER REFERENCES
  */
 
 const TEXT_NODE_TYPE = 3;
 const LEADING_NEWLINE_ELEMENT_LOCAL_NAMES: ReadonlySet<string> = new Set(["listing", "pre", "textarea"]);
 
-// Both obfuscation entrypoints parse HTML with scripting enabled, so <noscript> also serializes its text unescaped.
+// All obfuscation entrypoints parse HTML with scripting enabled, so <noscript> also serializes its text unescaped.
 // https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments
 const UNESCAPED_TEXT_ELEMENT_LOCAL_NAMES: ReadonlySet<string> = new Set(["iframe", "noembed", "noframes", "noscript", "plaintext", "script", "style", "xmp"]);
 
-const serializeHtmlPreservingLineBreaks = (cheerioApi: CheerioAPI, nodeSelection?: Cheerio<AnyNode>): string => {
+const serializeHtmlPreservingLineBreaks = (cheerioApi: CheerioAPI, nodeSelection?: Cheerio<AnyNode>, shouldEncodeCharacterReferences?: CharacterReferenceEncodingRule): string => {
   const originalTextValues = new Map<DataNode, string>();
   const originalAttributeValues = new Map<Element, Record<string, string>>();
-  const carriageReturnTextNodes: DataNode[] = [];
-  const carriageReturnElements: Element[] = [];
+  const textNodesToEncode: Text[] = [];
+  const elementsToEncode: Element[] = [];
 
   const serializeHtml = (): string => (nodeSelection === undefined ? cheerioApi.html() : cheerioApi.html(nodeSelection));
 
@@ -45,12 +47,12 @@ const serializeHtmlPreservingLineBreaks = (cheerioApi: CheerioAPI, nodeSelection
     const nodesToVisit = (nodeSelection ?? cheerioApi.root()).toArray();
 
     for (const node of nodesToVisit) {
-      if (isEscapedTextNode(node) && node.data.includes("\r")) {
-        carriageReturnTextNodes.push(node);
+      if (isEscapedTextNode(node) && (node.data.includes("\r") || shouldEncodeCharacterReferences?.(node) === true)) {
+        textNodesToEncode.push(node);
       }
 
-      if ("attribs" in node && Object.values(node.attribs).some((attributeValue) => attributeValue.includes("\r"))) {
-        carriageReturnElements.push(node);
+      if ("attribs" in node && hasAttributeToEncode(node, shouldEncodeCharacterReferences)) {
+        elementsToEncode.push(node);
       }
 
       if (!("children" in node)) {
@@ -67,25 +69,27 @@ const serializeHtmlPreservingLineBreaks = (cheerioApi: CheerioAPI, nodeSelection
 
     const serializedHtml = serializeHtml();
 
-    if (carriageReturnTextNodes.length === 0 && carriageReturnElements.length === 0) {
+    if (textNodesToEncode.length === 0 && elementsToEncode.length === 0) {
       return serializedHtml;
     }
 
     // A literal CR would normalize to LF when parsed again.
+    // Callers can also request numeric character references for selected values.
     // Substituting a reference before serialization would escape its ampersand, so use a collision-free token.
-    const carriageReturnPlaceholder = createCarriageReturnPlaceholder(serializedHtml);
+    const ampersandPlaceholder = createAmpersandPlaceholder(serializedHtml);
 
-    for (const textNode of carriageReturnTextNodes) {
+    for (const textNode of textNodesToEncode) {
       if (!originalTextValues.has(textNode)) {
         originalTextValues.set(textNode, textNode.data);
       }
 
-      textNode.data = textNode.data.replaceAll("\r", carriageReturnPlaceholder);
+      const shouldEncodeAllCharacters = shouldEncodeCharacterReferences?.(textNode) === true;
+      textNode.data = encodeCharacterReferences(textNode.data, ampersandPlaceholder, shouldEncodeAllCharacters);
     }
 
-    replaceAttributeCarriageReturns(carriageReturnElements, carriageReturnPlaceholder, originalAttributeValues);
+    encodeAttributeCharacterReferences(elementsToEncode, ampersandPlaceholder, originalAttributeValues, shouldEncodeCharacterReferences);
 
-    return serializeHtml().replaceAll(carriageReturnPlaceholder, "&#13;");
+    return serializeHtml().replaceAll(ampersandPlaceholder, "&");
   } finally {
     restoreOriginalValues(originalTextValues, originalAttributeValues);
   }
@@ -100,6 +104,9 @@ const isEscapedTextNode = (node: AnyNode): node is Text => {
 
   return parent === null || !("namespace" in parent) || parent.namespace !== XHTML_NAMESPACE_URI || !UNESCAPED_TEXT_ELEMENT_LOCAL_NAMES.has(parent.name);
 };
+
+const hasAttributeToEncode = (element: Element, shouldEncodeCharacterReferences?: CharacterReferenceEncodingRule): boolean =>
+  Object.entries(element.attribs).some(([attributeName, attributeValue]) => attributeValue.includes("\r") || (attributeValue.length > 0 && shouldEncodeCharacterReferences?.(element, attributeName) === true));
 
 const preserveLeadingNewline = (node: AnyNode, originalTextValues: Map<DataNode, string>): void => {
   if (!("namespace" in node) || node.namespace !== XHTML_NAMESPACE_URI || !LEADING_NEWLINE_ELEMENT_LOCAL_NAMES.has(node.name)) {
@@ -118,23 +125,33 @@ const preserveLeadingNewline = (node: AnyNode, originalTextValues: Map<DataNode,
   firstChildNode.data = `\n${firstChildNode.data}`;
 };
 
-const createCarriageReturnPlaceholder = (serializedHtml: string): string => {
-  let carriageReturnPlaceholderIndex = 0;
-  let carriageReturnPlaceholder = `\uE000${carriageReturnPlaceholderIndex}\uE001`;
+const createAmpersandPlaceholder = (serializedHtml: string): string => {
+  let ampersandPlaceholderIndex = 0;
+  let ampersandPlaceholder = `\uE000${ampersandPlaceholderIndex}\uE001`;
 
-  while (serializedHtml.includes(carriageReturnPlaceholder)) {
-    carriageReturnPlaceholderIndex += 1;
-    carriageReturnPlaceholder = `\uE000${carriageReturnPlaceholderIndex}\uE001`;
+  while (serializedHtml.includes(ampersandPlaceholder)) {
+    ampersandPlaceholderIndex += 1;
+    ampersandPlaceholder = `\uE000${ampersandPlaceholderIndex}\uE001`;
   }
 
-  return carriageReturnPlaceholder;
+  return ampersandPlaceholder;
 };
 
-const replaceAttributeCarriageReturns = (carriageReturnElements: readonly Element[], carriageReturnPlaceholder: string, originalAttributeValues: Map<Element, Record<string, string>>): void => {
-  for (const element of carriageReturnElements) {
+const encodeAttributeCharacterReferences = (elementsToEncode: readonly Element[], ampersandPlaceholder: string, originalAttributeValues: Map<Element, Record<string, string>>, shouldEncodeCharacterReferences?: CharacterReferenceEncodingRule): void => {
+  for (const element of elementsToEncode) {
     originalAttributeValues.set(element, element.attribs);
-    element.attribs = Object.fromEntries(Object.entries(element.attribs).map(([attributeName, attributeValue]) => [attributeName, attributeValue.replaceAll("\r", carriageReturnPlaceholder)]));
+    element.attribs = Object.fromEntries(Object.entries(element.attribs).map(([attributeName, attributeValue]) => [attributeName, encodeCharacterReferences(attributeValue, ampersandPlaceholder, shouldEncodeCharacterReferences?.(element, attributeName) === true)]));
   }
+};
+
+const encodeCharacterReferences = (unencodedValue: string, ampersandPlaceholder: string, shouldEncodeAllCharacters: boolean): string => {
+  if (!shouldEncodeAllCharacters) {
+    return unencodedValue.replaceAll("\r", `${ampersandPlaceholder}#13;`);
+  }
+
+  // Numeric character references can remap C1 controls and replace lone surrogates with U+FFFD.
+  // https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state
+  return unencodedValue.replaceAll(/[^\u0080-\u009F\uD800-\uDFFF]/gu, (character) => `${ampersandPlaceholder}#${character.codePointAt(0)};`);
 };
 
 const restoreOriginalValues = (originalTextValues: ReadonlyMap<DataNode, string>, originalAttributeValues: ReadonlyMap<Element, Record<string, string>>): void => {

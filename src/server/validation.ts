@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -12,7 +12,7 @@ export interface AstroMailObfuscationOptions {
   /**
    * Automatically injects the client deobfuscation module into every Astro-rendered page during `astro build`.
    *
-   * Set to `false` to load `astro-mail-obfuscation/client` yourself (for example, after bot detection).
+   * Set to `false` to load `astro-mail-obfuscation/client` yourself (for example, after bot detection or only on pages that use AES-GCM).
    *
    * @default true
    */
@@ -32,6 +32,7 @@ export interface AstroMailObfuscationOptions {
    * Disables the marker middleware so only the `<Obfuscation>` component is active.
    *
    * Preserves HTML streaming across all routes.
+   * Required for the `entities` prop of the `<Obfuscation>` component.
    * When `componentOnlyMode` is `true`, `onDemandRoutePatterns` has no effect.
    *
    * @default false

@@ -2,16 +2,12 @@ packages:
   - demo
 
 catalog:
-  astro: ^7.5.2
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
-  vite-plus: 1.11.1
+  astro: ^7.5.3
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
 
 overrides:
   vite@*: "catalog:"
-
-  # Use a patched Zod version while @vercel/cli-config pins 4.1.11; this override is workspace-only and does not affect consumer installs.
-  # https://github.com/advisories/GHSA-mrhx-c7xc-m3w5
-  "@vercel/cli-config@0.3.1>zod": 4.6.7
 
   # Use parse5 8.x while cheerio@1.2.0 depends on 7.x; parse5 is bundled for server-side HTML parsing and serialization.
   # Fixes parser crashes and excessive CPU or memory usage on certain HTML structures, reducing fallbacks to unobfuscated HTML.
@@ -29,16 +25,19 @@ overrides:
   "css-select@6.0.0>css-what": 8.1.0
   "svgo@4.1.0>css-what": 8.1.0
 
-  # Use a patched minimatch version while javascript-obfuscator pins 11.0.4; this override is workspace-only and does not affect consumer installs.
+  # Use a patched minimatch version while javascript-obfuscator pins 11.0.4; minimatch is used only by the CLI and is not bundled.
   # https://github.com/advisories/GHSA-cf2h-pxjq-68xw
   # https://github.com/isaacs/minimatch/security/advisories/GHSA-49wm-jrhm-7jr8
-  "javascript-obfuscator@5.12.1>minimatch": 11.0.19
+  # https://github.com/isaacs/minimatch/security/advisories/GHSA-69rp-mmxg-f33g
+  "javascript-obfuscator@5.12.3>minimatch": 11.0.28
 
 publicHoistPattern:
   - oxlint
 
 allowBuilds:
   fsevents: true
+
+minimumReleaseAgeStrict: true
 
 minimumReleaseAgeExcludePrune: true
 

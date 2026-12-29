@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -16,7 +16,6 @@ const MAXIMUM_RANDOM_DATA_ATTRIBUTE_NAME_GENERATION_ATTEMPT_COUNT = 100;
 
 const MINIMUM_RANDOM_NAME_TOKEN_ENTROPY_LENGTH_BYTES = 6;
 const RANDOM_NAME_TOKEN_ENTROPY_LENGTH_VARIANT_COUNT = 4;
-const RANDOM_NAME_TOKEN_ENTROPY_LENGTH_SAMPLE_BYTE_COUNT = 1;
 
 const HEX_DIGITS_PER_BYTE = 2;
 const HEX_RADIX = 16;
@@ -36,7 +35,7 @@ export const generateRandomDataAttributeName = (markerAttributeName: string): st
 
 export const generateRandomNameToken = (): string => {
   // Vary the length too so generated identifiers do not all have the same recognizable shape.
-  const [randomByte] = globalThis.crypto.getRandomValues(new Uint8Array(RANDOM_NAME_TOKEN_ENTROPY_LENGTH_SAMPLE_BYTE_COUNT));
+  const [randomByte] = globalThis.crypto.getRandomValues(new Uint8Array(1));
 
   if (randomByte === undefined) {
     throw new Error('The "astro-mail-obfuscation" integration could not generate a random byte for a name token.');

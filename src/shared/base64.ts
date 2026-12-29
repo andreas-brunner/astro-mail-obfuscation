@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SHARED)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -24,6 +24,7 @@ export const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
     // atob() returns only byte values.
     const byteValue = binaryString.codePointAt(byteIndex);
 
+    // byteIndex is always in range; this check only satisfies the type of codePointAt().
     if (byteValue !== undefined) {
       decodedBytes[byteIndex] = byteValue;
     }

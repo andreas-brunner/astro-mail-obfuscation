@@ -5,16 +5,50 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import cheerioPackageJson from "cheerio/package.json" with { type: "json" };
 import type { LicenseInfo } from "rolldown-license-plugin";
-import { licensePlugin } from "rolldown-license-plugin";
+import { findPkgRoot, licensePlugin } from "rolldown-license-plugin";
 import antiSlop from "ultracite/oxlint/anti-slop";
 import ultracite from "ultracite/oxlint/core";
 import { defineConfig } from "vite-plus";
+import type { PluginContext } from "vite/rolldown";
 import { VERSION as ROLLDOWN_VERSION } from "vite/rolldown";
 
 const CHEERIO_PACKAGE_JSON_PATH = fileURLToPath(import.meta.resolve("cheerio/package.json"));
 const CHEERIO_BROWSER_ENTRYPOINT_PATH = path.resolve(path.dirname(CHEERIO_PACKAGE_JSON_PATH), cheerioPackageJson.exports["."].browser.default);
 
-const ALLOWED_BUNDLED_LICENSES: ReadonlySet<string> = new Set(["BSD-2-Clause", "ISC", "MIT"]);
+const JAVASCRIPT_OBFUSCATOR_ENTRYPOINT_ID_PATTERN = /[/\\]javascript-obfuscator[/\\]dist[/\\]index\.js$/u;
+const ESCODEGEN_ENTRYPOINT_ID_PATTERN = /[/\\]@javascript-obfuscator[/\\]escodegen[/\\]escodegen\.js$/u;
+const PHONE_NUMBER_DECORATOR_ID_PATTERN = /[/\\]class-validator[/\\]cjs[/\\]decorator[/\\]string[/\\]IsPhoneNumber\.js$/u;
+
+// The project's obfuscate() call does not need the replaced code.
+const JAVASCRIPT_OBFUSCATOR_CODE_REPLACEMENTS = [
+  // Only console advertisements, which are disabled, use this direct eval.
+  // Bundling it would hinder minification.
+  { moduleIdPattern: JAVASCRIPT_OBFUSCATOR_ENTRYPOINT_ID_PATTERN, unusedCode: "eval('require')", replacementCode: "undefined" },
+
+  // Only uploads to the paid Pro API use @vercel/blob.
+  // Bundling it would add many unused dependencies.
+  { moduleIdPattern: JAVASCRIPT_OBFUSCATOR_ENTRYPOINT_ID_PATTERN, unusedCode: 'require("@vercel/blob/client")', replacementCode: "{}" },
+
+  // Terminal ANSI colors are not needed for disabled logging or plain parse error messages.
+  // Keeping plain identity formatters removes chalk and its color-detection dependencies, including Node.js built-ins.
+  {
+    moduleIdPattern: JAVASCRIPT_OBFUSCATOR_ENTRYPOINT_ID_PATTERN,
+    unusedCode: 'require("chalk")',
+    replacementCode: "((identity) => ({ cyan: identity, green: identity, red: identity, yellow: identity }))((value) => value)",
+  },
+
+  // The project never generates source maps for the obfuscated client module.
+  { moduleIdPattern: ESCODEGEN_ENTRYPOINT_ID_PATTERN, unusedCode: "require('source-map')", replacementCode: "{}" },
+
+  // class-validator always loads its phone number decorator, which javascript-obfuscator does not use.
+  // Bundling libphonenumber-js would add metadata for all countries and a second license file that the license scanner skips.
+  { moduleIdPattern: PHONE_NUMBER_DECORATOR_ID_PATTERN, unusedCode: 'require("libphonenumber-js/max")', replacementCode: "{}" },
+] as const;
+
+// On-demand pages load these files in SSR and edge runtimes, which can lack Node.js built-ins.
+const EDGE_COMPATIBLE_ENTRYPOINT_FILE_NAMES = ["component/index.js", "middleware.js"] as const;
+
+const ALLOWED_BUNDLED_LICENSES: ReadonlySet<string> = new Set(["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"]);
 const THIRD_PARTY_LICENSES_FILE_NAME = "THIRD-PARTY-LICENSES.txt";
 
 export default defineConfig({
@@ -127,8 +161,54 @@ export default defineConfig({
       fixedExtension: false,
 
       deps: {
-        alwaysBundle: ["cheerio"],
-        onlyBundle: ["boolbase", "cheerio", "cheerio-select", "css-select", "css-what", "dom-serializer", "domelementtype", "domhandler", "domutils", "entities", "htmlparser2", "nth-check", "parse5", "parse5-htmlparser2-tree-adapter"],
+        alwaysBundle: ["cheerio", "javascript-obfuscator"],
+        onlyBundle: [
+          "@inversifyjs/common",
+          "@inversifyjs/container",
+          "@inversifyjs/core",
+          "@inversifyjs/plugin",
+          "@inversifyjs/prototype-utils",
+          "@inversifyjs/reflect-metadata-utils",
+          "@javascript-obfuscator/escodegen",
+          "@javascript-obfuscator/estraverse",
+          "acorn",
+          "acorn-import-attributes",
+          "boolbase",
+          "chance",
+          "char-regex",
+          "charenc",
+          "cheerio",
+          "cheerio-select",
+          "class-validator",
+          "crypt",
+          "css-select",
+          "css-what",
+          "dom-serializer",
+          "domelementtype",
+          "domhandler",
+          "domutils",
+          "entities",
+          "eslint-scope",
+          "eslint-visitor-keys",
+          "esrecurse",
+          "estraverse",
+          "esutils",
+          "fast-deep-equal",
+          "htmlparser2",
+          "inversify",
+          "is-buffer",
+          "javascript-obfuscator",
+          "js-string-escape",
+          "md5",
+          "nth-check",
+          "parse5",
+          "parse5-htmlparser2-tree-adapter",
+          "reflect-metadata",
+          "string-template",
+          "stringz",
+          "validator",
+        ],
+
         dts: {
           neverBundle: ["cheerio"],
         },
@@ -147,6 +227,53 @@ export default defineConfig({
           },
         },
 
+        {
+          name: "remove-unused-javascript-obfuscator-code",
+          transform: {
+            filter: {
+              id: [JAVASCRIPT_OBFUSCATOR_ENTRYPOINT_ID_PATTERN, ESCODEGEN_ENTRYPOINT_ID_PATTERN, PHONE_NUMBER_DECORATOR_ID_PATTERN],
+            },
+
+            handler(originalCode, moduleId) {
+              const replacements = JAVASCRIPT_OBFUSCATOR_CODE_REPLACEMENTS.filter(({ moduleIdPattern }) => moduleIdPattern.test(moduleId));
+              let finalCode = originalCode;
+
+              for (const replacement of replacements) {
+                const { unusedCode, replacementCode } = replacement;
+
+                if (!finalCode.includes(unusedCode)) {
+                  this.error(`Expected ${unusedCode} in ${JSON.stringify(moduleId)}.`);
+                }
+
+                finalCode = finalCode.replaceAll(unusedCode, replacementCode);
+              }
+
+              return finalCode;
+            },
+          },
+        },
+
+        {
+          name: "verify-edge-compatible-entrypoints",
+
+          generateBundle(_outputOptions, bundle) {
+            const fileNames = new Set<string>(EDGE_COMPATIBLE_ENTRYPOINT_FILE_NAMES);
+
+            // The set grows while it is iterated, so this follows all static and dynamic imports.
+            for (const fileName of fileNames) {
+              const chunk = bundle[fileName];
+
+              if (chunk?.type !== "chunk") {
+                this.error(`Expected edge-compatible entrypoints to import only bundled chunks, but found ${JSON.stringify(fileName)}.`);
+              }
+
+              for (const importedFileName of [...chunk.imports, ...chunk.dynamicImports]) {
+                fileNames.add(importedFileName);
+              }
+            }
+          },
+        },
+
         licensePlugin({
           allow: ({ license }) => ALLOWED_BUNDLED_LICENSES.has(license),
           failOnUnlicensed: true,
@@ -157,12 +284,17 @@ export default defineConfig({
               context.error("Expected license notices for bundled third-party dependencies, but none were collected.");
             }
 
+            const packageLicenses = licenses.map((packageLicense) => ({
+              ...packageLicense,
+              licenseText: [packageLicense.licenseText.trim(), ...collectSourceNotices(packageLicense.name, context)].join("\n\n"),
+            }));
+
             const runtimeLicenses = await readRolldownRuntimeLicenses();
 
             context.emitFile({
               type: "asset",
               fileName: THIRD_PARTY_LICENSES_FILE_NAME,
-              source: formatThirdPartyLicenses([...licenses, ...runtimeLicenses]),
+              source: formatThirdPartyLicenses([...packageLicenses, ...runtimeLicenses]),
             });
           },
         }),
@@ -209,7 +341,36 @@ export default defineConfig({
 const THIRD_PARTY_LICENSES_PREAMBLE = 'Third-party software licenses bundled in "astro-mail-obfuscation":';
 const THIRD_PARTY_LICENSES_SECTION_SEPARATOR = "\n\n---\n\n";
 
+const SOURCE_BLOCK_COMMENT_PATTERN = /^[ \t]*\/\*.*?\*\//gmsu;
+const COPYRIGHT_NOTICE_PATTERN = /copyright|\(c\) \d/iu;
+
 type LicenseNotice = Omit<LicenseInfo, "version">;
+
+const collectSourceNotices = (packageName: string, context: Pick<PluginContext, "getModuleIds" | "getModuleInfo">): ReadonlySet<string> => {
+  const sourceNotices = new Set<string>();
+
+  // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh copy using the project's ES2022 types.
+  const orderedModuleIds = [...context.getModuleIds()].sort();
+
+  for (const moduleId of orderedModuleIds) {
+    if (findPkgRoot(moduleId)?.endsWith(`/node_modules/${packageName}`) !== true) {
+      continue;
+    }
+
+    // Minification removes source comments; some name copyright holders or third-party licenses that the package's license file omits.
+    const sourceComments = context.getModuleInfo(moduleId)?.code?.match(SOURCE_BLOCK_COMMENT_PATTERN) ?? [];
+
+    for (const sourceComment of sourceComments) {
+      if (!COPYRIGHT_NOTICE_PATTERN.test(sourceComment)) {
+        continue;
+      }
+
+      sourceNotices.add(sourceComment.trim());
+    }
+  }
+
+  return sourceNotices;
+};
 
 const readRolldownRuntimeLicenses = async (): Promise<readonly LicenseNotice[]> => {
   // The license scanner skips virtual modules, including Rolldown's bundled runtime.

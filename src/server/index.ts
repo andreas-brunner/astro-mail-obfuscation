@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -20,8 +20,6 @@ import type { AstroMailObfuscationOptions, ResolvedOptions } from "./validation.
 import { resolveOptions } from "./validation.ts";
 
 export type { AstroMailObfuscationOptions } from "./validation.ts";
-
-const MAXIMUM_INTEGRATION_COUNT = 1;
 
 /**
  * Creates the Astro Mail Obfuscation integration.
@@ -55,7 +53,7 @@ export default function createAstroMailObfuscationIntegration(options: AstroMail
         const { command, config: astroConfig, isRestart, logger, updateConfig, injectScript, addMiddleware } = configSetupContext;
         const integrationCount = astroConfig.integrations.filter(({ name }) => name === "astro-mail-obfuscation").length;
 
-        if (integrationCount > MAXIMUM_INTEGRATION_COUNT) {
+        if (integrationCount > 1) {
           throw new Error('The "astro-mail-obfuscation" integration requires that it be added only once to an Astro configuration.');
         }
 
@@ -63,7 +61,17 @@ export default function createAstroMailObfuscationIntegration(options: AstroMail
         shouldValidateResolvedRoutes = command === "build";
 
         if (command === "dev") {
-          updateConfig({ vite: { define: { ASTRO_MAIL_OBFUSCATION_IS_DEV_SERVER: "true" } } });
+          updateConfig({
+            vite: {
+              define: {
+                ASTRO_MAIL_OBFUSCATION_IS_COMPONENT_ONLY_MODE: serializeViteDefinition(resolvedOptions.componentOnlyMode),
+                ASTRO_MAIL_OBFUSCATION_IS_DEV_SERVER: "true",
+              },
+
+              // The built client module is self-contained, so Vite can load it directly instead of pre-bundling it.
+              optimizeDeps: { exclude: ["astro-mail-obfuscation/client"] },
+            },
+          });
 
           if (!isRestart) {
             logger.info('Obfuscation is disabled during "astro dev". Use "astro build" and "astro preview" to verify obfuscated output.');
@@ -77,19 +85,28 @@ export default function createAstroMailObfuscationIntegration(options: AstroMail
         }
 
         const { clientViteDefinitions, serverOnlyViteDefinitions } = await createViteDefinitions(resolvedOptions);
+        const vitePlugins: Plugin[] = resolvedOptions.clientModuleObfuscation ? [createClientModuleObfuscationPlugin(clientViteDefinitions)] : [];
+
+        if (resolvedOptions.clientModuleInjection) {
+          vitePlugins.push(createImageServiceEnvironmentPlugin());
+        }
 
         updateConfig({
           vite: {
             define: { ...clientViteDefinitions, ...serverOnlyViteDefinitions },
-            plugins: resolvedOptions.clientModuleObfuscation ? [createClientModuleObfuscationPlugin(clientViteDefinitions)] : [],
+            plugins: vitePlugins,
           },
         });
 
         if (resolvedOptions.clientModuleInjection) {
+          const clientModuleSpecifier = JSON.stringify(new URL("client/index.js", import.meta.url).href);
+
           // before-hydration runs before island hydration only on pages with islands; page covers pages without islands, while ES modules evaluate once.
-          const clientModuleImportScript = `import ${JSON.stringify(new URL("client/index.js", import.meta.url).href)};`;
-          injectScript("before-hydration", clientModuleImportScript);
-          injectScript("page", clientModuleImportScript);
+          // Islands do not hydrate until the before-hydration script finishes.
+          // This script runs only once, so islands parsed later hydrate without waiting.
+          // Astro joins the before-hydration scripts of all integrations into one module, so the imported name must be unique.
+          injectScript("before-hydration", `import { deobfuscate as astroMailObfuscationDeobfuscate } from ${clientModuleSpecifier}; await astroMailObfuscationDeobfuscate();`);
+          injectScript("page", `import ${clientModuleSpecifier};`);
         }
 
         if (resolvedOptions.componentOnlyMode) {
@@ -127,6 +144,7 @@ type ClientViteDefinitions = Readonly<Record<ClientViteDefinitionName, string>>;
 
 interface ServerOnlyViteDefinitions {
   readonly ASTRO_MAIL_OBFUSCATION_ECDSA_PRIVATE_KEY_BASE64: string;
+  readonly ASTRO_MAIL_OBFUSCATION_IS_COMPONENT_ONLY_MODE: string;
   readonly ASTRO_MAIL_OBFUSCATION_MARKER_ATTRIBUTE_NAME: string;
   readonly ASTRO_MAIL_OBFUSCATION_ON_DEMAND_ROUTE_PATTERNS: string;
 }
@@ -137,7 +155,7 @@ interface ViteDefinitions {
 }
 
 const createViteDefinitions = async (resolvedOptions: ResolvedOptions): Promise<ViteDefinitions> => {
-  const { markerAttributeName, onDemandRoutePatterns, trustedTypesPolicyName } = resolvedOptions;
+  const { componentOnlyMode, markerAttributeName, onDemandRoutePatterns, trustedTypesPolicyName } = resolvedOptions;
   const { aesGcmKeyBytes, ecdsaPrivateKeyBytes, ecdsaPublicKeyBytes } = await generateCryptographicMaterial();
   const signedPayloadBase64CarrierAttributeName = generateRandomDataAttributeName(markerAttributeName);
   const resolvedTrustedTypesPolicyName = trustedTypesPolicyName ?? generateRandomNameToken();
@@ -153,6 +171,7 @@ const createViteDefinitions = async (resolvedOptions: ResolvedOptions): Promise<
 
     serverOnlyViteDefinitions: {
       ASTRO_MAIL_OBFUSCATION_ECDSA_PRIVATE_KEY_BASE64: serializeViteDefinition(encodeBase64(ecdsaPrivateKeyBytes)),
+      ASTRO_MAIL_OBFUSCATION_IS_COMPONENT_ONLY_MODE: serializeViteDefinition(componentOnlyMode),
       ASTRO_MAIL_OBFUSCATION_MARKER_ATTRIBUTE_NAME: serializeViteDefinition(markerAttributeName),
       ASTRO_MAIL_OBFUSCATION_ON_DEMAND_ROUTE_PATTERNS: serializeViteDefinition(onDemandRoutePatterns),
     },
@@ -187,7 +206,7 @@ const generateCryptographicMaterial = async (): Promise<CryptographicMaterial> =
   };
 };
 
-const serializeViteDefinition = (value: string | readonly string[] | undefined): string => JSON.stringify(value) ?? "undefined";
+const serializeViteDefinition = (value: boolean | string | readonly string[] | undefined): string => JSON.stringify(value) ?? "undefined";
 
 /*
  * CLIENT MODULE OBFUSCATION
@@ -285,7 +304,9 @@ const resolveCanonicalModuleId = async (filePath: string): Promise<string | unde
 
 const normalizeModuleId = (moduleId: string): string => path.posix.normalize(moduleId.replaceAll("\\", "/")).replace(/^[A-Z](?=:\/)/u, (driveLetter) => driveLetter.toLowerCase());
 
-const replaceClientViteDefinitions = (originalCode: string, clientViteDefinitionValues: ReadonlyMap<string, string>): string => originalCode.replaceAll(CLIENT_VITE_DEFINITION_PATTERN, (definitionName) => clientViteDefinitionValues.get(definitionName) ?? definitionName);
+const replaceClientViteDefinitions = (originalCode: string, clientViteDefinitionValues: ReadonlyMap<string, string>): string =>
+  // Every matched name has a value; the fallback only satisfies the type of get().
+  originalCode.replaceAll(CLIENT_VITE_DEFINITION_PATTERN, (definitionName) => clientViteDefinitionValues.get(definitionName) ?? definitionName);
 
 const obfuscateClientModuleCode = async (resolvedClientModuleCode: string): Promise<string> => {
   const { default: javaScriptObfuscator } = await import("javascript-obfuscator");
@@ -303,3 +324,27 @@ const obfuscateClientModuleCode = async (resolvedClientModuleCode: string): Prom
     })
     .getObfuscatedCode();
 };
+
+/*
+ * IMAGE SERVICE ENVIRONMENT
+ */
+
+const createImageServiceEnvironmentPlugin = (): Plugin => ({
+  name: "astro-mail-obfuscation:image-service-environment",
+  apply: "build",
+  applyToEnvironment: ({ name }) => name === "astroImageService",
+
+  generateBundle(_outputOptions, bundle) {
+    // Since astro@7.4.9, the before-hydration script is also emitted into the build environment that bundles only the image service.
+    // Astro loads the first entry chunk from there as the image service, so builds with optimized images would fail.
+    // The plugin has no effect once Astro no longer emits the script there.
+    // https://github.com/withastro/astro/pull/18857
+    for (const [fileName, output] of Object.entries(bundle)) {
+      if (output.type !== "chunk" || output.facadeModuleId !== "astro:scripts/before-hydration.js") {
+        continue;
+      }
+
+      Reflect.deleteProperty(bundle, fileName);
+    }
+  },
+});

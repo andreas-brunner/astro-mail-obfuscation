@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -11,7 +11,7 @@ import { obfuscateDocumentHtml } from "./obfuscation.ts";
 import type { RouteRenderingState } from "./routes.ts";
 import { shouldObfuscateRoute } from "./routes.ts";
 import { getObfuscationDependencies } from "./runtime.ts";
-import { warnAboutAstroIslandContainerSkips, warnAboutSharedObfuscationDiagnostics, warnIgnoringErrors } from "./warnings.ts";
+import { warnAboutAstroIslandContainerSkips, warnAboutEncodedHtmlResponse, warnAboutSharedObfuscationDiagnostics, warnIgnoringErrors } from "./warnings.ts";
 
 declare const ASTRO_MAIL_OBFUSCATION_MARKER_ATTRIBUTE_NAME: string;
 declare const ASTRO_MAIL_OBFUSCATION_ON_DEMAND_ROUTE_PATTERNS: readonly string[] | undefined;
@@ -29,32 +29,45 @@ export const onRequest: MiddlewareHandler = async (context, getNextResponse) => 
   const isInitialRouteSelectedForObfuscation = shouldObfuscateForInitialRoute(context);
   const originalResponse = await getNextResponse();
 
+  // Skip excluded routes before reading the body so their responses can still stream.
+  if (!isInitialRouteSelectedForObfuscation) {
+    return originalResponse;
+  }
+
+  // Other middleware may call next() without returning the response.
+  // Astro then sends the page as rendered.
+  if (!(originalResponse instanceof Response)) {
+    warnIgnoringErrors(context, "[astro-mail-obfuscation] Could not obfuscate the HTML response. The next middleware did not return a response.");
+
+    return originalResponse;
+  }
+
+  if (!isCompleteUtf8HtmlResponse(originalResponse)) {
+    return originalResponse;
+  }
+
+  // Encoded bodies cannot be rewritten as UTF-8 documents.
+  if (originalResponse.headers.has("content-encoding")) {
+    warnAboutEncodedHtmlResponse(context);
+
+    return originalResponse;
+  }
+
+  // Some Node.js versions can empty cloned bodies, so read the original response.
+  // Let Astro handle the error if reading fails.
+  const originalBodyBuffer = await originalResponse.arrayBuffer();
+
   try {
-    // Skip excluded routes before reading the body so their responses can still stream.
-    if (!isInitialRouteSelectedForObfuscation) {
-      return originalResponse;
-    }
-
-    if (!isObfuscatableResponse(originalResponse)) {
-      return originalResponse;
-    }
-
-    // Keep the original response available if no obfuscated response is produced.
-    const originalHtml = FATAL_TEXT_DECODER.decode(await originalResponse.clone().arrayBuffer());
+    const originalHtml = FATAL_TEXT_DECODER.decode(originalBodyBuffer);
 
     if (!MARKER_ATTRIBUTE_NAME_PATTERN.test(originalHtml)) {
-      return originalResponse;
+      return createUnobfuscatedResponse(originalResponse, originalBodyBuffer);
     }
 
     const [cheerioModule, obfuscationConfig] = await getObfuscationDependencies();
     const obfuscationResult = await obfuscateDocumentHtml(originalHtml, obfuscationConfig, cheerioModule);
     const { obfuscatedHtml, firstUnobfuscatedMarkedElementLocalName, firstSkippedAstroIslandContainerElementLocalName } = obfuscationResult;
-    let finalResponse = originalResponse;
-
-    if (obfuscatedHtml !== null) {
-      finalResponse = createObfuscatedResponse(originalResponse, obfuscatedHtml);
-      await cancelOriginalResponseBodyIgnoringErrors(originalResponse);
-    }
+    const finalResponse = obfuscatedHtml === null ? createUnobfuscatedResponse(originalResponse, originalBodyBuffer) : createObfuscatedResponse(originalResponse, obfuscatedHtml);
 
     if (firstUnobfuscatedMarkedElementLocalName !== null) {
       warnIgnoringErrors(context, `[astro-mail-obfuscation] A marked element was left unobfuscated. First affected element: <${firstUnobfuscatedMarkedElementLocalName}>.`);
@@ -65,9 +78,9 @@ export const onRequest: MiddlewareHandler = async (context, getNextResponse) => 
 
     return finalResponse;
   } catch {
-    warnIgnoringErrors(context, "[astro-mail-obfuscation] Could not obfuscate the HTML response. Returning the original response unchanged.");
+    warnIgnoringErrors(context, "[astro-mail-obfuscation] Could not obfuscate the HTML response. Returning the original response body unchanged.");
 
-    return originalResponse;
+    return createUnobfuscatedResponse(originalResponse, originalBodyBuffer);
   }
 };
 
@@ -100,20 +113,19 @@ const shouldObfuscateForInitialRoute = (context: RouteRenderingState & { readonl
 
 const PARTIAL_CONTENT_STATUS_CODE = 206;
 
-const PARAMETER_QUOTE_LENGTH_CODE_UNITS = 1;
-
 // Quoted values may contain semicolons; sticky matching prevents skipping malformed parameters before a charset.
-const contentTypeParameterPattern = /\s*;\s*(?<parameterName>[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*=\s*(?<parameterValue>"(?:\\[\s\S]|[^"\\])*"|[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*/uy;
+const contentTypeParameterPattern = /\s*;\s*(?:(?<parameterName>[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*=\s*(?<parameterValue>"(?:\\[\s\S]|[^"\\])*"|[!#$%&'*+\-.^_`|~0-9A-Za-z]+)\s*)?/uy;
 
-const isObfuscatableResponse = (response: Response): boolean => {
+const isCompleteUtf8HtmlResponse = (response: Response): boolean => {
   const contentType = response.headers.get("content-type");
 
   return (
+    // Astro treats a missing body differently from an empty one.
+    response.body !== null &&
     contentType !== null &&
     isUtf8HtmlContentType(contentType) &&
-    // Partial or encoded bodies cannot be rewritten as complete UTF-8 documents.
-    response.status !== PARTIAL_CONTENT_STATUS_CODE &&
-    !response.headers.has("content-encoding")
+    // Partial bodies cannot be rewritten as complete documents.
+    response.status !== PARTIAL_CONTENT_STATUS_CODE
   );
 };
 
@@ -138,11 +150,18 @@ const hasValidUtf8ContentTypeParameters = (contentType: string, firstParameterDe
 
   while (contentTypeParameterPattern.lastIndex < contentType.length) {
     const parameterMatch = contentTypeParameterPattern.exec(contentType);
-    const parameterName = parameterMatch?.groups?.parameterName;
-    const parameterValue = parameterMatch?.groups?.parameterValue;
 
-    if (parameterName === undefined || parameterValue === undefined) {
+    if (parameterMatch === null) {
       return false;
+    }
+
+    const parameterName = parameterMatch.groups?.parameterName;
+    const parameterValue = parameterMatch.groups?.parameterValue;
+
+    // RFC 9110 allows empty parameters such as a trailing semicolon.
+    // https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.6
+    if (parameterName === undefined || parameterValue === undefined) {
+      continue;
     }
 
     if (parameterName.toLowerCase() !== "charset") {
@@ -164,7 +183,7 @@ const hasValidUtf8ContentTypeParameters = (contentType: string, firstParameterDe
   return true;
 };
 
-const unquoteHeaderParameterValue = (parameterValue: string): string => (parameterValue.startsWith('"') ? parameterValue.slice(PARAMETER_QUOTE_LENGTH_CODE_UNITS, -PARAMETER_QUOTE_LENGTH_CODE_UNITS).replaceAll(/\\(?<escapedCharacter>[\s\S])/gu, "$<escapedCharacter>") : parameterValue);
+const unquoteHeaderParameterValue = (parameterValue: string): string => (parameterValue.startsWith('"') ? parameterValue.slice(1, -1).replaceAll(/\\(?<escapedCharacter>[\s\S])/gu, "$<escapedCharacter>") : parameterValue);
 
 const isUtf8Charset = (charset: string): boolean => {
   try {
@@ -181,6 +200,13 @@ const isUtf8Charset = (charset: string): boolean => {
 
 const STALE_HEADER_NAMES_AFTER_HTML_OBFUSCATION = ["accept-ranges", "content-digest", "content-length", "content-md5", "content-range", "digest", "etag", "repr-digest"] as const;
 
+const createUnobfuscatedResponse = (originalResponse: Response, originalBodyBuffer: ArrayBuffer): Response =>
+  new Response(originalBodyBuffer, {
+    status: originalResponse.status,
+    statusText: originalResponse.statusText,
+    headers: originalResponse.headers,
+  });
+
 const createObfuscatedResponse = (originalResponse: Response, obfuscatedHtml: string): Response => {
   const headers = new Headers(originalResponse.headers);
 
@@ -196,13 +222,4 @@ const createObfuscatedResponse = (originalResponse: Response, obfuscatedHtml: st
     statusText: originalResponse.statusText,
     headers,
   });
-};
-
-const cancelOriginalResponseBodyIgnoringErrors = async (originalResponse: Response): Promise<void> => {
-  try {
-    // The original body can still hold buffered data after the clone has been read.
-    await originalResponse.body?.cancel();
-  } catch {
-    // Cancellation failures must not discard the completed replacement response.
-  }
 };

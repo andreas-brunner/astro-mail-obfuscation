@@ -2,7 +2,7 @@
 /*
  * Astro Mail Obfuscation (COMPONENT)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -11,7 +11,9 @@ import { obfuscateComponentHtml } from "./index.js";
 /**
  * Obfuscates its rendered slot content on the server and restores it in the browser.
  *
- * Disabled during `astro dev`.
+ * Disabled during `astro dev` when the integration is registered.
+ * Uses numeric HTML character references instead of AES-GCM encryption when the integration is not registered or when both `entities` and `componentOnlyMode` are `true`.
+ * Numeric HTML character references provide less protection against scraping.
  * If the slot contains an `<astro-island>` element, the component returns the original slot content unchanged.
  */
 export interface Props {
@@ -20,10 +22,24 @@ export interface Props {
    * Wrap standalone text in a supported HTML element such as `<span>`.
    */
   readonly children?: unknown;
+
+  /**
+   * Writes the content as numeric HTML character references such as `&#43;` (commonly called HTML entities) instead of an AES-GCM payload.
+   *
+   * The content stays readable without JavaScript, but any HTML parser can decode it.
+   * HTML comments and text in elements such as `<script>` and `<style>` stay unobfuscated.
+   * If the integration is registered, this prop requires `componentOnlyMode` to be `true`.
+   * Without that option, the component logs a warning and uses AES-GCM.
+   * This prop does not remove the client module from the page.
+   *
+   * @default false
+   */
+  readonly entities?: boolean | undefined;
 }
 
+const { entities } = Astro.props;
 const originalHtml = (await Astro.slots.render("default")) ?? "";
-const obfuscatedHtml = await obfuscateComponentHtml(originalHtml, Astro);
+const obfuscatedHtml = await obfuscateComponentHtml(originalHtml, Astro, entities);
 ---
 
 <Fragment set:html={obfuscatedHtml} />

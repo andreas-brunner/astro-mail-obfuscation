@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
@@ -20,6 +20,43 @@ export const warnAboutAstroIslandContainerSkips = (context: WarningContext, firs
   }
 
   warnIgnoringErrors(context, `[astro-mail-obfuscation] A marked element contains an <astro-island> element. The marked element was skipped, including its marked descendants; its content was left unobfuscated by the middleware. First affected element: <${firstSkippedAstroIslandContainerElementLocalName}>.`);
+};
+
+export const warnAboutUnregisteredIntegration = (context: WarningContext): void => {
+  warnOnceIgnoringErrors(
+    context,
+    '[astro-mail-obfuscation] The <Obfuscation> component uses numeric HTML character references because the "astro-mail-obfuscation" integration is not registered. They provide less protection against scraping than AES-GCM encryption. HTML comments and text in elements such as <script> and <style> stay unobfuscated. Register the integration in your Astro configuration to enable AES-GCM encryption, or set the "entities" prop if this is intended.',
+  );
+};
+
+export const warnAboutIgnoredEntitiesProp = (context: WarningContext): void => {
+  warnOnceIgnoringErrors(
+    context,
+    '[astro-mail-obfuscation] The "entities" prop of the <Obfuscation> component requires the "componentOnlyMode" option to be enabled because the marker middleware can turn numeric HTML character references back into plain text. The prop is ignored; builds use AES-GCM encryption, so the content is not readable without JavaScript. To use the prop, wrap each marked element in <Obfuscation>, remove the marker attributes, and then enable the option in your Astro configuration.',
+  );
+};
+
+export const warnAboutInvalidEntitiesProp = (context: WarningContext): void => {
+  warnOnceIgnoringErrors(context, '[astro-mail-obfuscation] The <Obfuscation> component requires its "entities" prop to be a boolean. The value is ignored. Use <Obfuscation entities> to write numeric HTML character references instead of an AES-GCM payload.');
+};
+
+export const warnAboutEncodedHtmlResponse = (context: WarningContext): void => {
+  warnOnceIgnoringErrors(
+    context,
+    '[astro-mail-obfuscation] An HTML response has a "Content-Encoding" header. The response was skipped by the marker middleware; any marked elements in it stay unobfuscated. Compress responses outside Astro (for example, in the web server or CDN). Alternatively, wrap each marked element in <Obfuscation>, remove the marker attributes, and then enable the "componentOnlyMode" option in your Astro configuration.',
+  );
+};
+
+// The same problem can affect every render or response, so report it only once per process.
+const reportedWarningMessages = new Set<string>();
+
+const warnOnceIgnoringErrors = (context: WarningContext, warningMessage: string): void => {
+  if (reportedWarningMessages.has(warningMessage)) {
+    return;
+  }
+
+  reportedWarningMessages.add(warningMessage);
+  warnIgnoringErrors(context, `${warningMessage} Only the first affected page is reported.`);
 };
 
 export const warnAboutSharedObfuscationDiagnostics = (context: WarningContext, sharedObfuscationDiagnostics: SharedObfuscationDiagnostics): void => {

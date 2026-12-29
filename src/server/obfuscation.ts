@@ -1,13 +1,13 @@
 /*
  * Astro Mail Obfuscation (SERVER)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 
 import type { Cheerio, CheerioAPI } from "cheerio";
 import type * as CheerioModuleNamespace from "cheerio";
-import type { AnyNode, Element } from "domhandler";
+import type { AnyNode, Element, Text } from "domhandler";
 
 import type { PayloadAttribute } from "../shared/payload.ts";
 import { createElementPayloadAssociatedData, serializeElementPayload, XHTML_NAMESPACE_URI } from "../shared/payload.ts";
@@ -68,8 +68,10 @@ export const obfuscateDocumentHtml = async (originalHtml: string, obfuscationCon
   const hasLeadingCanonicalHtmlDoctype = LEADING_CANONICAL_HTML_DOCTYPE_PATTERN.test(originalHtml);
 
   // parse5 can silently discard customizable <select> markup and its obfuscation markers in documents and fragments.
-  // Wait for the upstream parser fix; a reliable local workaround would be disproportionate.
+  // parse5-htmlparser2-tree-adapter silently discards the first of two attributes that share a local name in foreign content, such as href and xlink:href.
+  // Wait for the upstream fixes; reliable local workarounds would be disproportionate.
   // https://github.com/inikulin/parse5/pull/1610
+  // https://github.com/inikulin/parse5/pull/1975
   const cheerioApi = cheerioModule.load(originalHtml, { sourceCodeLocationInfo: !hasLeadingCanonicalHtmlDoctype });
 
   const targetElementSkipReasons = new Map<Element, TargetSkipReason>();
@@ -115,6 +117,9 @@ const hasDocumentMarkup = (cheerioApi: CheerioAPI): boolean => {
  * FRAGMENT OBFUSCATION
  */
 
+const PAGE_RESOURCE_LINK_RELS: ReadonlySet<string | undefined> = new Set(["preload", "stylesheet"]);
+const PAGE_RESOURCE_SCRIPT_TYPES: ReadonlySet<string | undefined> = new Set(["importmap", "module", "speculationrules"]);
+
 export class InvalidFragmentContentError extends Error {
   constructor(message: string) {
     super(message);
@@ -127,14 +132,11 @@ export interface FragmentObfuscationResult extends SharedObfuscationDiagnostics 
 }
 
 export const obfuscateFragmentHtml = async (originalHtml: string, obfuscationConfig: ObfuscationConfig, cheerioModule: CheerioModule): Promise<FragmentObfuscationResult | null> => {
-  const cheerioApi = cheerioModule.load(originalHtml, { sourceCodeLocationInfo: true }, false);
+  const cheerioApi = parseFragmentHtml(originalHtml, cheerioModule);
 
-  // Check before validating top-level nodes: Astro can prepend bootstrap resources when rendering a slot.
-  if (hasHtmlElementDescendant(cheerioApi.root(), "astro-island")) {
+  if (cheerioApi === undefined) {
     return null;
   }
-
-  assertFragmentTopLevelNodesAreValid(cheerioApi.root().contents().toArray(), originalHtml);
 
   const targetElementSkipReasons = new Map<Element, TargetSkipReason>();
   const { firstObfuscatedScriptContainerElementLocalName, firstUnrestorableAttributeDiagnostic } = await obfuscateSupportedTargetElements(cheerioApi, obfuscationConfig, targetElementSkipReasons);
@@ -149,13 +151,53 @@ export const obfuscateFragmentHtml = async (originalHtml: string, obfuscationCon
   };
 };
 
+export const obfuscateFragmentHtmlWithCharacterReferences = (originalHtml: string, cheerioModule: CheerioModule): FragmentObfuscationResult | null => {
+  const cheerioApi = parseFragmentHtml(originalHtml, cheerioModule);
+
+  if (cheerioApi === undefined) {
+    return null;
+  }
+
+  const { skippedNodes, targetSkipDiagnostics } = collectSkippedNodes(cheerioApi);
+
+  return {
+    obfuscatedHtml: serializeHtmlPreservingStructureAndLineBreaks(
+      cheerioApi,
+      (serializedHtml) => cheerioModule.load(serializedHtml, {}, false).root(),
+      undefined,
+      (node, attributeName) => shouldEncodeCharacterReferences(node, skippedNodes, attributeName),
+    ),
+
+    firstSkippedCustomizedBuiltInElementLocalName: null,
+    firstObfuscatedScriptContainerElementLocalName: null,
+    firstUnrestorableAttributeDiagnostic: null,
+    targetSkipDiagnostics,
+  };
+};
+
+const parseFragmentHtml = (originalHtml: string, cheerioModule: CheerioModule): CheerioAPI | undefined => {
+  const cheerioApi = cheerioModule.load(originalHtml, { sourceCodeLocationInfo: true }, false);
+
+  // Check before validating top-level nodes: Astro can prepend bootstrap resources when rendering a slot.
+  if (hasHtmlElementDescendant(cheerioApi.root(), "astro-island")) {
+    return undefined;
+  }
+
+  assertFragmentTopLevelNodesAreValid(cheerioApi.root().contents().toArray(), originalHtml);
+
+  return cheerioApi;
+};
+
 const assertFragmentTopLevelNodesAreValid = (topLevelNodes: readonly AnyNode[], originalHtml: string): void => {
+  // Page resources stay unobfuscated, so accept them only next to content that can be obfuscated.
+  const hasSupportedTargetElement = topLevelNodes.some((topLevelNode) => "namespace" in topLevelNode && isSupportedTargetElement(topLevelNode));
+
   for (const topLevelNode of topLevelNodes) {
     if (topLevelNode.nodeType === COMMENT_NODE_TYPE || (topLevelNode.nodeType === TEXT_NODE_TYPE && "data" in topLevelNode && topLevelNode.data.trim().length === 0)) {
       continue;
     }
 
-    if ("namespace" in topLevelNode && isSupportedTargetElement(topLevelNode)) {
+    if ("namespace" in topLevelNode && (isSupportedTargetElement(topLevelNode) || (hasSupportedTargetElement && isPageResourceElement(topLevelNode)))) {
       continue;
     }
 
@@ -179,6 +221,83 @@ const assertFragmentTopLevelNodesAreValid = (topLevelNodes: readonly AnyNode[], 
   if (originalHtml.slice(consumedOffsetCodeUnits).trim().length > 0) {
     throw new InvalidFragmentContentError(discardedTopLevelMarkupErrorMessage);
   }
+};
+
+interface SkippedNodesCollectionResult {
+  readonly skippedNodes: ReadonlySet<AnyNode>;
+  readonly targetSkipDiagnostics: TargetSkipDiagnostics;
+}
+
+const collectSkippedNodes = (cheerioApi: CheerioAPI): SkippedNodesCollectionResult => {
+  const skippedNodes = new Set<AnyNode>();
+  const targetSkipDiagnostics = new Map<TargetSkipDiagnosticReason, string>();
+  const nodesToVisit: AnyNode[] = [];
+
+  for (const topLevelElement of cheerioApi.root().children().toArray()) {
+    if (isPageResourceElement(topLevelElement)) {
+      nodesToVisit.push(topLevelElement);
+      continue;
+    }
+
+    // Match the <noscript> restriction of AES-GCM obfuscation so switching to it later is seamless.
+    if (!hasHtmlElementDescendant(cheerioApi(topLevelElement), "noscript")) {
+      continue;
+    }
+
+    if (!targetSkipDiagnostics.has("hasNoscriptDescendant")) {
+      targetSkipDiagnostics.set("hasNoscriptDescendant", topLevelElement.name);
+    }
+
+    nodesToVisit.push(topLevelElement);
+  }
+
+  for (const node of nodesToVisit) {
+    skippedNodes.add(node);
+
+    if (!("children" in node)) {
+      continue;
+    }
+
+    // Include template contents, which have their own root nodes.
+    for (const childNode of node.children) {
+      nodesToVisit.push(childNode);
+    }
+  }
+
+  return { skippedNodes, targetSkipDiagnostics };
+};
+
+const shouldEncodeCharacterReferences = (node: Text | Element, skippedNodes: ReadonlySet<AnyNode>, attributeName?: string): boolean => {
+  if (skippedNodes.has(node)) {
+    return false;
+  }
+
+  if (attributeName !== undefined) {
+    // Character references keep the attribute in place, so setAttribute() restrictions do not apply.
+    return classifyAttributeName(attributeName) !== "preserved";
+  }
+
+  // Leave whitespace-only text nodes unencoded; they carry no protected content.
+  if ("data" in node && node.data.trim().length === 0) {
+    return false;
+  }
+
+  // Keep <script> and <style> text intact in foreign content such as inline SVG too.
+  const { parent } = node;
+
+  return parent === null || !("name" in parent) || (parent.name !== "script" && parent.name !== "style");
+};
+
+const isPageResourceElement = (element: Element): boolean => {
+  const { attribs, name, namespace } = element;
+
+  // Astro adds page resources to a rendered slot: head content if the page has no <head>, and scripts of components inside the slot.
+  // Astro 5 and 6 write these scripts before the slot content; Astro 7 writes them where the component contains them.
+  // Server Islands load their content later, so reject the module script they add.
+  return (
+    namespace === XHTML_NAMESPACE_URI &&
+    (name === "style" || (name === "link" && PAGE_RESOURCE_LINK_RELS.has(attribs.rel)) || (name === "meta" && attribs["http-equiv"]?.toLowerCase() === "content-security-policy") || (name === "script" && PAGE_RESOURCE_SCRIPT_TYPES.has(attribs.type) && !Object.hasOwn(attribs, "data-island-id")))
+  );
 };
 
 /*
@@ -264,7 +383,7 @@ const collectSupportedTargetElements = (cheerioApi: CheerioAPI, obfuscationConfi
 };
 
 const createDeclarativeShadowRootIndex = (cheerioApi: CheerioAPI): DeclarativeShadowRootIndex => {
-  const declarativeShadowRootTemplateElements = cheerioApi("template[shadowrootmode]").toArray().filter(isDeclarativeShadowRootTemplateElement);
+  const declarativeShadowRootTemplateElements = collectMatchingElementsInDocumentOrder(cheerioApi, isDeclarativeShadowRootTemplateElement);
   const closedTemplateNodes = new Set<AnyNode>(declarativeShadowRootTemplateElements.filter((declarativeShadowRootTemplateElement) => declarativeShadowRootTemplateElement.attribs.shadowrootmode?.toLowerCase() === "closed"));
 
   // innerHTML restoration cannot recreate declarative shadow roots inside a payload.
@@ -282,18 +401,12 @@ const createDeclarativeShadowRootIndex = (cheerioApi: CheerioAPI): DeclarativeSh
   return { closedTemplateNodes, templateAndAncestorNodes };
 };
 
-const collectCandidateTargetElements = (cheerioApi: CheerioAPI, markerAttributeName: string): readonly Element[] =>
-  cheerioApi
-    .root()
-    .find(`[${markerAttributeName}]`)
-    // Fragment top-level elements are implicit targets; a document root's only element child is <html>, which is not a supported target.
-    .add(
-      cheerioApi
-        .root()
-        .children()
-        .filter((_elementIndex, element) => isSupportedTargetElement(element)),
-    )
-    .toArray();
+const collectCandidateTargetElements = (cheerioApi: CheerioAPI, markerAttributeName: string): readonly Element[] => {
+  const rootNode = cheerioApi.root().get(0);
+
+  // Supported fragment top-level elements are implicit targets; a document root's only element child is <html>, which is not a supported target.
+  return collectMatchingElementsInDocumentOrder(cheerioApi, (element) => Object.hasOwn(element.attribs, markerAttributeName) || (element.parent === rootNode && isSupportedTargetElement(element)));
+};
 
 const getDeclarativeShadowRootSkipReason = (targetElement: Element, declarativeShadowRootIndex: DeclarativeShadowRootIndex): TargetSkipDiagnosticReason | undefined => {
   if (hasMatchingAncestor(targetElement, (ancestorNode) => declarativeShadowRootIndex.closedTemplateNodes.has(ancestorNode))) {
@@ -374,7 +487,7 @@ const obfuscateSupportedTargetElement = async (cheerioApi: CheerioAPI, supported
   const signedPayloadBase64 = await encryptAndSignPayload(serializedElementPayload, obfuscationConfig.aesGcmKey, obfuscationConfig.ecdsaPrivateKey, createElementPayloadAssociatedData(supportedTargetElement.name));
 
   removePayloadAttributes(supportedTargetElement, payloadAttributes);
-  childNodeSelection.remove();
+  elementSelection.empty();
   elementSelection.attr(obfuscationConfig.signedPayloadBase64CarrierAttributeName, signedPayloadBase64);
 
   return { ...elementObfuscationDiagnostics, firstObfuscatedScriptContainerElementLocalName: hasScriptDescendantInSupportedTargetElement ? supportedTargetElement.name : null };
@@ -402,11 +515,8 @@ const removePayloadAttributes = (targetElement: Element, payloadAttributes: read
 
 const getFirstUnobfuscatedMarkedElementLocalName = (cheerioApi: CheerioAPI, obfuscationConfig: ObfuscationConfig, targetElementSkipReasons: ReadonlyMap<Element, TargetSkipReason>): string | null => {
   try {
-    const firstUnobfuscatedMarkedElement = cheerioApi
-      .root()
-      .find(`[${obfuscationConfig.markerAttributeName}]`)
-      .toArray()
-      .find((markedElement) => !targetElementSkipReasons.has(markedElement) && !hasSkippedSubtreeAncestor(markedElement, targetElementSkipReasons) && hasUnobfuscatedElementContent(cheerioApi, markedElement, obfuscationConfig));
+    const markedElements = collectMatchingElementsInDocumentOrder(cheerioApi, (element) => Object.hasOwn(element.attribs, obfuscationConfig.markerAttributeName));
+    const firstUnobfuscatedMarkedElement = markedElements.find((markedElement) => !targetElementSkipReasons.has(markedElement) && !hasSkippedSubtreeAncestor(markedElement, targetElementSkipReasons) && hasUnobfuscatedElementContent(cheerioApi, markedElement, obfuscationConfig));
 
     return firstUnobfuscatedMarkedElement?.name ?? null;
   } catch {
@@ -487,6 +597,34 @@ const isSubtreeSkipReason = (targetSkipReason: TargetSkipReason | undefined): ta
 const isSupportedTargetElement = (element: Element): boolean =>
   // SVG elements such as <a> share HTML local names but need different parsing and attribute semantics.
   element.namespace === XHTML_NAMESPACE_URI && SUPPORTED_TARGET_ELEMENT_LOCAL_NAMES.has(element.name);
+
+const collectMatchingElementsInDocumentOrder = (cheerioApi: CheerioAPI, matches: (element: Element) => boolean): readonly Element[] => {
+  // Avoid selector queries: cheerio@1.2.0 uses domutils 3.x, which searches deeply nested HTML in quadratic time.
+  // https://github.com/advisories/GHSA-qx47-vpjg-465w
+  const nodesToVisit: AnyNode[] = cheerioApi.root().toArray();
+  const matchingElements: Element[] = [];
+
+  for (let node = nodesToVisit.pop(); node !== undefined; node = nodesToVisit.pop()) {
+    if ("attribs" in node && matches(node)) {
+      matchingElements.push(node);
+    }
+
+    if (!("children" in node)) {
+      continue;
+    }
+
+    // Include template contents, which have their own root nodes.
+    // Push the last child first so the first child is visited next.
+    let { lastChild: childNode } = node;
+
+    while (childNode !== null) {
+      nodesToVisit.push(childNode);
+      childNode = childNode.prev;
+    }
+  }
+
+  return matchingElements;
+};
 
 const hasMatchingAncestor = (element: Element, matches: (ancestorNode: AnyNode) => boolean): boolean => {
   let { parent: ancestorNode } = element;

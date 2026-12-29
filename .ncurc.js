@@ -1,6 +1,8 @@
 import { defineConfig } from "npm-check-updates";
 
 export default defineConfig({
+  cooldown: "24h",
+
   format: ["group"],
 
   groupFunction: (name, defaultGroup) => {

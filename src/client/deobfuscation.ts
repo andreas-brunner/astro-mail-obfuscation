@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (CLIENT)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  *
  * Silent errors are intentional.
@@ -315,7 +315,10 @@ const setPayloadAttributes = (element: Element, payloadAttributes: readonly Payl
 const resolvePayloadAttributeValue = (element: Element, attributeName: string, attributeValue: string): string => {
   const trustedTypesFactory = getTrustedTypesFactory();
 
-  if (trustedTypesFactory?.getAttributeType?.(element.localName, attributeName, element.namespaceURI) !== "TrustedScript") {
+  // Omit the namespace because Chrome versions before 110 return null when it is passed, even for HTML elements.
+  // Only HTML elements reach this function, so the default HTML namespace is always correct.
+  // https://w3c.github.io/trusted-types/dist/spec/#dom-trustedtypepolicyfactory-getattributetype
+  if (trustedTypesFactory?.getAttributeType?.(element.localName, attributeName) !== "TrustedScript") {
     return attributeValue;
   }
 

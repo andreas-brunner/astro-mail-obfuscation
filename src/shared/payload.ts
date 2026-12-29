@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (SHARED)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  */
 

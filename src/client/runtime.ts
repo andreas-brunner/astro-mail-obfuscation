@@ -1,7 +1,7 @@
 /*
  * Astro Mail Obfuscation (CLIENT)
  *
- * SPDX-FileCopyrightText: 2024-2026 Andreas Brunner
+ * SPDX-FileCopyrightText: 2024 Andreas Brunner
  * SPDX-License-Identifier: MIT
  *
  * Silent errors are intentional.
@@ -21,7 +21,7 @@ const MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
   attributeFilter: [ASTRO_MAIL_OBFUSCATION_SIGNED_PAYLOAD_BASE64_CARRIER_ATTRIBUTE_NAME],
 };
 
-// Reuses the document queue for HTML inserted or updated after page load.
+// Reuses the document queue during page load and for HTML inserted or updated later.
 // oxlint-disable-next-line typescript/promise-function-async -- Return the exact queue promise so callers can finish before subsequent passes.
 export const deobfuscate = (): Promise<void> => enqueueDocumentDeobfuscation(document);
 
@@ -176,11 +176,11 @@ documentMutationObserver.observe(document, MUTATION_OBSERVER_OPTIONS);
 // https://docs.astro.build/en/guides/view-transitions/#astrobefore-preparation
 document.addEventListener("astro:before-preparation", handleTransitionBeforePreparation);
 
-// The before-hydration import can run before parsing finishes.
+// The before-hydration script can run before parsing finishes.
 // https://docs.astro.build/en/reference/integrations-reference/#injectscript-option
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", handleDomContentLoaded, { once: true });
 }
 
-// Keep the before-hydration import pending until document deobfuscation finishes.
+// Keep the before-hydration script pending until document deobfuscation finishes.
 await enqueueDocumentDeobfuscation(document);
